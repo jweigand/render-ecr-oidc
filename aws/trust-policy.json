@@ -12,7 +12,7 @@
           "oidc.render.com/<WORKSPACE_ID>:aud": "sts.amazonaws.com"
         },
         "StringLike": {
-          "oidc.render.com/<WORKSPACE_ID>:sub": "*<CRON_SERVICE_ID>*"
+          "oidc.render.com/<WORKSPACE_ID>:sub": "workspace:<WORKSPACE_ID>:environment:*:service:<CRON_SERVICE_ID>"
         }
       }
     }

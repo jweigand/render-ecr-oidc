@@ -29,7 +29,7 @@ Requires a **Pro** workspace or higher, which OIDC needs.
    - Audience: `sts.amazonaws.com`
 2. **Deploy the Blueprint** (`render.yaml`) and fill in the env vars marked `sync: false`. The first run will fail until steps 3 and 4 are done.
 3. **IAM role.** Create a role using [`aws/trust-policy.json`](aws/trust-policy.json) and [`aws/permissions-policy.json`](aws/permissions-policy.json).
-   - Scope the `sub` condition to the cron job's `srv-...` ID. Check the exact subject format against the [OIDC docs](https://render.com/docs/oidc).
+   - Scope the `sub` condition to the cron job's service ID. Cron job IDs start with `crn-`, not `srv-`; copy the ID from the dashboard. Render's subject format is `workspace:<WORKSPACE_ID>:environment:<ENVIRONMENT_ID or default>:service:<SERVICE_ID>` ([OIDC docs](https://render.com/docs/oidc)). The policy uses `environment:*` so it works whether or not the job is in an environment.
    - The pull permissions in the policy aren't used by this job. They're there because the ECR token inherits the caller's permissions, and Render needs those permissions to pull with the token.
 4. **Set the env vars**, then redeploy so Render injects `AWS_WEB_IDENTITY_TOKEN_FILE`:
 
@@ -37,7 +37,7 @@ Requires a **Pro** workspace or higher, which OIDC needs.
    |---|---|
    | `AWS_ROLE_ARN` | ARN of the role from step 3 |
    | `AWS_REGION` | ECR region, e.g. `us-east-1` |
-   | `RENDER_API_KEY` | A Render API key |
+   | `RENDER_API_KEY` | A scoped Render API key for this workspace with **Workspaces: Read & write** (this covers registry credentials). Add **Deploys: Run** only if you use `REDEPLOY_SERVICE_IDS` |
    | `RENDER_WORKSPACE_ID` | `tea-...` (owner of the credential) |
    | `REGISTRY_CREDENTIAL_NAME` | Defaults to `aws-ecr` |
    | `REGISTRY_CREDENTIAL_ID` | Optional. Patch this ID directly and skip the lookup |
@@ -48,5 +48,5 @@ Requires a **Pro** workspace or higher, which OIDC needs.
 ## Notes
 
 - The token belongs to one region. To pull from several regions, run one cron job per region, each with its own credential name.
-- `RENDER_API_KEY` is the only long-lived secret, and Render's API has no OIDC equivalent. Store it only in this service's env.
+- `RENDER_API_KEY` is the only long-lived secret, and Render's API has no OIDC equivalent. Store it only in this service's env. Use a scoped key, not a classic one: a classic key carries your full member role in every workspace you belong to. Scoped keys don't expire, so rotate this one yourself.
 - The API reference says services using a credential "must be redeployed to use updated values". Render pulls images on every deploy, restart and scale event. If those pulls turn out to use a stale copy of the credential, set `REDEPLOY_SERVICE_IDS`. Verify this in your workspace before relying on it.
