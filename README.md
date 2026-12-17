@@ -24,7 +24,7 @@ Render's OIDC doesn't cover image pulls: per the [OIDC docs](https://render.com/
 
 ## Setup
 
-Requires a **Pro** workspace or higher, which OIDC needs.
+Requires a **Pro** workspace or higher, which OIDC needs. On a Hobby workspace, Render doesn't provide the OIDC token and every run fails.
 
 1. **AWS OIDC provider.** In IAM, add an OpenID Connect provider:
    - URL: `https://oidc.render.com/<WORKSPACE_ID>`, where `<WORKSPACE_ID>` is your `tea-...` workspace ID
@@ -64,7 +64,7 @@ Each run logs lines prefixed `[ecr-refresh]`.
 
 | Error | Cause |
 |---|---|
-| `AWS_WEB_IDENTITY_TOKEN_FILE not set` | OIDC isn't available to the service. Check that the workspace is Pro or higher, and redeploy after setting `AWS_ROLE_ARN`. |
+| `AWS_WEB_IDENTITY_TOKEN_FILE not set` | OIDC isn't available to the service. The usual cause is a Hobby workspace: upgrade it to Pro or higher. After the upgrade, the next run gets the token without a redeploy. If the workspace is already Pro, check that `AWS_ROLE_ARN` is set, and redeploy. |
 | `AccessDenied` on `AssumeRoleWithWebIdentity` | The trust policy doesn't match the token. Check the OIDC provider URL, the `aud` value, and that the `sub` condition uses the cron job's `crn-` ID. |
 | `AccessDeniedException` on `GetAuthorizationToken` | The role is missing `ecr:GetAuthorizationToken`. |
 | `401` or `403` from `/registrycredentials` | `RENDER_API_KEY` is wrong, revoked, or scoped to another workspace, or it lacks **Workspaces: Read & write**. |
