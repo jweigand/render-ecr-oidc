@@ -2,6 +2,8 @@
 
 A Render cron job that keeps a Render **registry credential** for AWS ECR valid. It needs no long-lived AWS keys.
 
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/jweigand/render-ecr-oidc)
+
 Every 3 hours it:
 
 1. Authenticates to AWS through [Render's managed OIDC](https://render.com/docs/oidc). boto3 reads `AWS_ROLE_ARN` and the Render-provided `AWS_WEB_IDENTITY_TOKEN_FILE`.
@@ -25,13 +27,14 @@ Render's OIDC doesn't cover image pulls: per the [OIDC docs](https://render.com/
 Requires a **Pro** workspace or higher, which OIDC needs.
 
 1. **AWS OIDC provider.** In IAM, add an OpenID Connect provider:
-   - URL: `https://oidc.render.com/<WORKSPACE_ID>`
+   - URL: `https://oidc.render.com/<WORKSPACE_ID>`, where `<WORKSPACE_ID>` is your `tea-...` workspace ID
    - Audience: `sts.amazonaws.com`
-2. **Deploy the Blueprint** (`render.yaml`) and fill in the env vars marked `sync: false`. The first run will fail until steps 3 and 4 are done.
+2. **Deploy the Blueprint** (`render.yaml`). It asks for the env vars marked `sync: false` (see step 4). The IAM role doesn't exist yet, but its ARN is predictable: pick a role name now and enter `arn:aws:iam::<AWS_ACCOUNT_ID>:role/<ROLE_NAME>`. Runs fail until step 3 is done.
 3. **IAM role.** Create a role using [`aws/trust-policy.json`](aws/trust-policy.json) and [`aws/permissions-policy.json`](aws/permissions-policy.json).
+   - Use the role name you picked in step 2.
    - Scope the `sub` condition to the cron job's service ID. Cron job IDs start with `crn-`, not `srv-`; copy the ID from the dashboard. Render's subject format is `workspace:<WORKSPACE_ID>:environment:<ENVIRONMENT_ID or default>:service:<SERVICE_ID>` ([OIDC docs](https://render.com/docs/oidc)). The policy uses `environment:*` so it works whether or not the job is in an environment.
    - The pull permissions in the policy aren't used by this job. They're there because the ECR token inherits the caller's permissions, and Render needs those permissions to pull with the token.
-4. **Set the env vars**, then redeploy so Render injects `AWS_WEB_IDENTITY_TOKEN_FILE`:
+4. **Check the env vars.** If you add or change `AWS_ROLE_ARN` after the first deploy, redeploy so Render injects `AWS_WEB_IDENTITY_TOKEN_FILE`:
 
    | Var | Value |
    |---|---|
@@ -52,5 +55,21 @@ Requires a **Pro** workspace or higher, which OIDC needs.
   - **Creating a deploy:** Render looks up the image with the current credential. With a bad token, the API rejects the deploy with a 400 (`could not be fetched`).
   - **Deploying:** a deploy right after a refresh pulled a new tag with the new token. The service was never redeployed to pick it up.
   - **Restarting:** a restart pulls the image again. With a bad token it failed with `image_pull_failed`, and the old instance kept serving. After a refresh, the next restart succeeded.
-
 - **If the credential goes stale**, instances that are already running keep serving. But deploys, restarts and probably instance replacements fail until a refresh succeeds. Turn on failure notifications for the cron job. After the first failed run, you have about 9 hours to fix it before the last good token expires.
+- The job runs on the **Starter** cron plan, 8 runs a day, each under a minute.
+
+## Troubleshooting
+
+Each run logs lines prefixed `[ecr-refresh]`.
+
+| Error | Cause |
+|---|---|
+| `AWS_WEB_IDENTITY_TOKEN_FILE not set` | OIDC isn't available to the service. Check that the workspace is Pro or higher, and redeploy after setting `AWS_ROLE_ARN`. |
+| `AccessDenied` on `AssumeRoleWithWebIdentity` | The trust policy doesn't match the token. Check the OIDC provider URL, the `aud` value, and that the `sub` condition uses the cron job's `crn-` ID. |
+| `AccessDeniedException` on `GetAuthorizationToken` | The role is missing `ecr:GetAuthorizationToken`. |
+| `401` or `403` from `/registrycredentials` | `RENDER_API_KEY` is wrong, revoked, or scoped to another workspace, or it lacks **Workspaces: Read & write**. |
+| `image_pull_failed` on a service | The credential is stale or the role can't read that repository. Check the cron job's last runs, and the repository ARN in the permissions policy. |
+
+## License
+
+[MIT](LICENSE)
