@@ -2,7 +2,7 @@
 
 A Render cron job that keeps a Render **registry credential** for AWS ECR valid. It needs no long-lived AWS keys.
 
-Every 6 hours it:
+Every 3 hours it:
 
 1. Authenticates to AWS through [Render's managed OIDC](https://render.com/docs/oidc). boto3 reads `AWS_ROLE_ARN` and the Render-provided `AWS_WEB_IDENTITY_TOKEN_FILE`.
 2. Calls `ecr:GetAuthorizationToken`. The token lasts 12 hours.
@@ -14,7 +14,7 @@ Render's OIDC doesn't cover image pulls: per the [OIDC docs](https://render.com/
 
 **Why a cron job and not cron plus a workflow:** Workflows have [no native scheduling](https://render.com/docs/workflows), so you'd need a cron job to trigger them anyway. The work is three API calls that finish in a few seconds. A workflow would add a second service, the Render SDK and another failure point, and wouldn't add any durability. The cron job alone gets its durability from:
 
-- **A 6-hour schedule against a 12-hour token.** Any single failed run still leaves a valid token.
+- **A 3-hour schedule against a 12-hour token.** Up to three runs in a row can fail and the token is still valid, so an outage of a few hours at AWS or Render fixes itself on the next good run. Runs take under a minute, so the extra runs cost almost nothing.
 - **Retries inside each run.** boto3 uses its standard retry mode, and Render API calls retry on 429 and 5xx with backoff.
 - **A non-zero exit on failure.** Render marks the run failed, so failure notifications fire.
 - **At most one active run at a time.** Render guarantees this for cron jobs.
@@ -37,11 +37,10 @@ Requires a **Pro** workspace or higher, which OIDC needs.
    |---|---|
    | `AWS_ROLE_ARN` | ARN of the role from step 3 |
    | `AWS_REGION` | ECR region, e.g. `us-east-1` |
-   | `RENDER_API_KEY` | A scoped Render API key for this workspace with **Workspaces: Read & write** (this covers registry credentials). Add **Deploys: Run** only if you use `REDEPLOY_SERVICE_IDS` |
+   | `RENDER_API_KEY` | A scoped Render API key for this workspace with **Workspaces: Read & write** (this covers registry credentials) |
    | `RENDER_WORKSPACE_ID` | `tea-...` (owner of the credential) |
    | `REGISTRY_CREDENTIAL_NAME` | Defaults to `aws-ecr` |
    | `REGISTRY_CREDENTIAL_ID` | Optional. Patch this ID directly and skip the lookup |
-   | `REDEPLOY_SERVICE_IDS` | Optional. Comma-separated `srv-...` IDs to redeploy after each refresh |
 
 5. **Trigger a run** from the dashboard. Then point your image-backed services at the `aws-ecr` credential. The image URL is `<account>.dkr.ecr.<region>.amazonaws.com/<repo>:<tag>`.
 
@@ -49,4 +48,9 @@ Requires a **Pro** workspace or higher, which OIDC needs.
 
 - The token belongs to one region. To pull from several regions, run one cron job per region, each with its own credential name.
 - `RENDER_API_KEY` is the only long-lived secret, and Render's API has no OIDC equivalent. Store it only in this service's env. Use a scoped key, not a classic one: a classic key carries your full member role in every workspace you belong to. Scoped keys don't expire, so rotate this one yourself.
-- The API reference says services using a credential "must be redeployed to use updated values". Render pulls images on every deploy, restart and scale event. If those pulls turn out to use a stale copy of the credential, set `REDEPLOY_SERVICE_IDS`. Verify this in your workspace before relying on it.
+- Services that use the credential don't need a redeploy after a refresh. The API reference says services "must be redeployed to use updated values", but testing showed Render reads the credential's current value every time it pulls:
+  - **Creating a deploy:** Render looks up the image with the current credential. With a bad token, the API rejects the deploy with a 400 (`could not be fetched`).
+  - **Deploying:** a deploy right after a refresh pulled a new tag with the new token. The service was never redeployed to pick it up.
+  - **Restarting:** a restart pulls the image again. With a bad token it failed with `image_pull_failed`, and the old instance kept serving. After a refresh, the next restart succeeded.
+
+- **If the credential goes stale**, instances that are already running keep serving. But deploys, restarts and probably instance replacements fail until a refresh succeeds. Turn on failure notifications for the cron job. After the first failed run, you have about 9 hours to fix it before the last good token expires.

@@ -11,7 +11,6 @@ Env vars:
   RENDER_WORKSPACE_ID      (required unless REGISTRY_CREDENTIAL_ID is set) tea-... owner id
   REGISTRY_CREDENTIAL_NAME (optional) credential name to find or create; default "aws-ecr"
   REGISTRY_CREDENTIAL_ID   (optional) update this credential id directly, skipping lookup
-  REDEPLOY_SERVICE_IDS     (optional) comma-separated srv-... ids to redeploy after refresh
 """
 
 import base64
@@ -113,10 +112,6 @@ def main():
     if cred_id:
         updated = render_api("PATCH", f"/registrycredentials/{cred_id}", body)
         log(f"updated registry credential {updated['id']} ({name}) at {updated.get('updatedAt')}")
-
-    for svc in filter(None, (s.strip() for s in env("REDEPLOY_SERVICE_IDS", "").split(","))):
-        deploy = render_api("POST", f"/services/{svc}/deploys", {})
-        log(f"triggered deploy {deploy.get('id')} for {svc}")
 
 
 if __name__ == "__main__":
