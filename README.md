@@ -145,7 +145,7 @@ You need two values: a Slack app's **bot token** (`xoxb-...`) and a **channel ID
 2. **Install it and copy the token.** Open **OAuth & Permissions**, click **Install to Workspace**, then **Allow**. Some workspaces need an admin to approve the app first. Copy the **Bot User OAuth Token** (`xoxb-...`): this is `SLACK_BOT_TOKEN`. Treat it like a password, and enter it only in the Render Dashboard.
 3. **Add the app to a channel.** In the channel, send `/invite @ECR Token Refresh`.
 4. **Copy the channel ID.** Click the channel name, and at the bottom of the **About** tab copy the **Channel ID**, for example `C0123456789`. This is `SLACK_CHANNEL`.
-5. **Set both env vars** on the cron job's **Environment** page. The next run uses them. To check the setup, set `REGISTRY_CREDENTIAL_ID` to `rgc-test`, trigger a run, and look for a message about the credential lookup. Then delete `REGISTRY_CREDENTIAL_ID`, or set it back to its old value.
+5. **Set both env vars** on the cron job's **Environment** page, and choose **Save and deploy**. Runs only see new env vars after a deploy. To check the setup, set `REGISTRY_CREDENTIAL_ID` to `rgc-test`, trigger a run, and look for a message about the credential lookup. Then delete `REGISTRY_CREDENTIAL_ID`, or set it back to its old value.
 
 If only one of the two vars is set, the job logs a warning and doesn't post.
 
@@ -157,7 +157,7 @@ If only one of the two vars is set, the job logs a warning and doesn't post.
   - **Creating a deploy:** Render looks up the image with the current credential. With a bad token, the API rejects the deploy with a 400 (`could not be fetched`).
   - **Deploying:** a deploy right after a refresh pulled a new tag with the new token. The service was never redeployed to pick it up.
   - **Restarting:** a restart pulls the image again. With a bad token it failed with `image_pull_failed`, and the old instance kept serving. After a refresh, the next restart succeeded.
-- **If the credential goes stale**, instances that are already running keep serving. But deploys, restarts and probably instance replacements fail until a refresh succeeds. Turn on failure notifications for the cron job. After the first failed run, you have about 9 hours to fix it before the last good token expires.
+- **If the credential goes stale**, instances that are already running keep serving. But deploys, restarts and probably instance replacements fail until a refresh succeeds. Turn on Render's failure notifications for the cron job, or [Slack notifications](#slack-notifications-optional). After the first failed run, you have about 9 hours to fix it before the last good token expires.
 - The job runs on the **Starter** cron plan, 8 runs a day, each under a minute.
 
 ## Troubleshooting
