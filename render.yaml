@@ -1,0 +1,30 @@
+services:
+  - type: cron
+    name: ecr-token-refresh
+    runtime: python
+    plan: starter
+    # ECR tokens last 12h; refreshing every 3h tolerates up to three failed runs in a row.
+    schedule: "0 */3 * * *"
+    buildCommand: pip install -r requirements.txt
+    startCommand: python refresh.py
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: AWS_ROLE_ARN
+        sync: false
+      - key: AWS_REGION
+        sync: false
+      - key: RENDER_API_KEY
+        sync: false
+      - key: RENDER_WORKSPACE_ID
+        sync: false
+      - key: REGISTRY_CREDENTIAL_NAME
+        value: aws-ecr
+      # Optional Slack app, for a message when a run fails. Set both to turn
+      # Slack on; leave both empty for off.
+      # Bot token (xoxb-...) of an app with the chat:write scope.
+      - key: SLACK_BOT_TOKEN
+        sync: false
+      # Channel ID (for example C0123456789). Add the app to the channel.
+      - key: SLACK_CHANNEL
+        sync: false
