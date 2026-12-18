@@ -20,3 +20,11 @@ services:
         sync: false
       - key: REGISTRY_CREDENTIAL_NAME
         value: aws-ecr
+      # Optional Slack app, for a message when a run fails. Set both to turn
+      # Slack on; leave both empty for off.
+      # Bot token (xoxb-...) of an app with the chat:write scope.
+      - key: SLACK_BOT_TOKEN
+        sync: false
+      # Channel ID (for example C0123456789). Add the app to the channel.
+      - key: SLACK_CHANNEL
+        sync: false

@@ -18,7 +18,7 @@ Render's OIDC doesn't cover image pulls: per the [OIDC docs](https://render.com/
 
 - **A 3-hour schedule against a 12-hour token.** Up to three runs in a row can fail and the token is still valid, so an outage of a few hours at AWS or Render fixes itself on the next good run. Runs take under a minute, so the extra runs cost almost nothing.
 - **Retries inside each run.** boto3 uses its standard retry mode, and Render API calls retry on 429 and 5xx with backoff.
-- **A non-zero exit on failure.** Render marks the run failed, so failure notifications fire.
+- **A non-zero exit on failure.** Render marks the run failed, so Render's failure notifications fire. You can also get a [Slack message](#slack-notifications-optional) for each failed run.
 - **At most one active run at a time.** Render guarantees this for cron jobs.
 - **Idempotent runs.** The credential is found by name, then created or patched. Re-running is always safe.
 
@@ -67,6 +67,7 @@ You'll need:
    |---|---|
    | `REGISTRY_CREDENTIAL_NAME` | Credential name to find or create. Defaults to `aws-ecr`. |
    | `REGISTRY_CREDENTIAL_ID` | Patch this credential ID directly and skip the lookup. |
+   | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL` | Post a Slack message when a run fails. See [Slack notifications](#slack-notifications-optional). Leave both empty to skip. |
 
    Because `AWS_ROLE_ARN` is set from the first deploy, Render injects the OIDC token right away. Runs fail until the role exists (step 3). Copy the cron job's ID (`crn-...`) from the dashboard for the next step.
 
@@ -103,6 +104,51 @@ If you add or change `AWS_ROLE_ARN` later, redeploy the cron job so Render injec
 - Render: [OIDC](https://render.com/docs/oidc), [Deploying a prebuilt image and registry credentials](https://render.com/docs/deploying-an-image), [Cron jobs](https://render.com/docs/cronjobs), [Blueprints](https://render.com/docs/infrastructure-as-code), [API keys](https://render.com/docs/api)
 - AWS: [Create an OIDC identity provider](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html), [Create a role for OIDC federation](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_oidc.html), [ECR registry authentication](https://docs.aws.amazon.com/AmazonECR/latest/userguide/registry_auth.html), [`create-open-id-connect-provider` CLI reference](https://docs.aws.amazon.com/cli/latest/reference/iam/create-open-id-connect-provider.html)
 
+## Slack notifications (optional)
+
+The job can post to Slack when a refresh fails. It posts one message for each failed run, so a failure that lasts gets a new message every 3 hours until it's fixed. Successful runs post nothing.
+
+Each message shows:
+
+- **What failed:** the step that failed (configuration, the Render credential lookup, the AWS token request, or the credential update) and the error.
+- **Last good refresh**, and **when the token expires**: 12 hours after the last good refresh. Times show in each reader's own time zone, with how long is left. If the token has already expired, the headline says so, because image pulls are failing.
+- A link to the cron job in the Render Dashboard.
+
+A failed Slack post never fails the run. The job logs the reason, with a hint for common Slack errors, and carries on.
+
+### Set it up
+
+You need two values: a Slack app's **bot token** (`xoxb-...`) and a **channel ID** (`C...`). If you already have a Slack app with the `chat:write` scope, for example the one for [render-maintenance-scheduler](https://github.com/render-examples/render-maintenance-scheduler), you can reuse its bot token: add the app to the channel and skip to step 4.
+
+1. **Create the app.** Go to [api.slack.com/apps](https://api.slack.com/apps), click **Create New App**, choose **From a manifest**, and pick your workspace. On the **YAML** tab, paste:
+
+   ```yaml
+   display_information:
+     name: ECR Token Refresh
+     description: Warns when the Render registry credential for AWS ECR fails to refresh.
+   features:
+     bot_user:
+       display_name: ECR Token Refresh
+       always_online: false
+   oauth_config:
+     scopes:
+       bot:
+         - chat:write
+   settings:
+     org_deploy_enabled: false
+     socket_mode_enabled: false
+     token_rotation_enabled: false
+   ```
+
+   The only permission it needs is `chat:write`, which lets it post in channels it's a member of. It can't read messages.
+
+2. **Install it and copy the token.** Open **OAuth & Permissions**, click **Install to Workspace**, then **Allow**. Some workspaces need an admin to approve the app first. Copy the **Bot User OAuth Token** (`xoxb-...`): this is `SLACK_BOT_TOKEN`. Treat it like a password, and enter it only in the Render Dashboard.
+3. **Add the app to a channel.** In the channel, send `/invite @ECR Token Refresh`.
+4. **Copy the channel ID.** Click the channel name, and at the bottom of the **About** tab copy the **Channel ID**, for example `C0123456789`. This is `SLACK_CHANNEL`.
+5. **Set both env vars** on the cron job's **Environment** page. The next run uses them. To check the setup, set `REGISTRY_CREDENTIAL_ID` to `rgc-test`, trigger a run, and look for a message about the credential lookup. Then delete `REGISTRY_CREDENTIAL_ID`, or set it back to its old value.
+
+If only one of the two vars is set, the job logs a warning and doesn't post.
+
 ## Notes
 
 - The token belongs to one region. To pull from several regions, run one cron job per region, each with its own credential name.
@@ -124,6 +170,7 @@ Each run logs lines prefixed `[ecr-refresh]`.
 | `No OpenIDConnect provider found in your account for https://oidc.render.com/...` | The provider URL in IAM doesn't match your workspace exactly. Check the `tea-...` ID, and that the provider is in the same AWS account as the role. |
 | `AccessDenied` on `AssumeRoleWithWebIdentity` | The trust policy doesn't match the token. Check the OIDC provider URL, the `aud` value, and that the `sub` condition uses the cron job's `crn-` ID. |
 | `AccessDeniedException` on `GetAuthorizationToken` | The role is missing `ecr:GetAuthorizationToken`. |
+| `Slack post failed: ...` | The log line ends with a hint. Usually the app isn't in the channel (`not_in_channel`), the channel ID is wrong (`channel_not_found`), or the token is wrong (`invalid_auth`). |
 | `401` or `403` from `/registrycredentials` | `RENDER_API_KEY` is wrong, revoked, or scoped to another workspace, or it lacks **Workspaces: Read & write**. |
 | `image_pull_failed` on a service | The credential is stale or the role can't read that repository. Check the cron job's last runs, and the repository ARN in the permissions policy. |
 
