@@ -2,7 +2,7 @@
 
 A Render cron job that keeps a Render **registry credential** for AWS ECR valid. It needs no long-lived AWS keys.
 
-[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/jweigand/render-ecr-oidc)
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/render-examples/render-ecr-oidc)
 
 Every 3 hours it:
 
