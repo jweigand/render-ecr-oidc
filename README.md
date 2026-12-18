@@ -24,28 +24,84 @@ Render's OIDC doesn't cover image pulls: per the [OIDC docs](https://render.com/
 
 ## Setup
 
-Requires a **Pro** workspace or higher, which OIDC needs. On a Hobby workspace, Render doesn't provide the OIDC token and every run fails.
+### What OIDC needs on each side
 
-1. **AWS OIDC provider.** In IAM, add an OpenID Connect provider:
-   - URL: `https://oidc.render.com/<WORKSPACE_ID>`, where `<WORKSPACE_ID>` is your `tea-...` workspace ID
-   - Audience: `sts.amazonaws.com`
-2. **Deploy the Blueprint** (`render.yaml`). It asks for the env vars marked `sync: false` (see step 4). The IAM role doesn't exist yet, but its ARN is predictable: pick a role name now and enter `arn:aws:iam::<AWS_ACCOUNT_ID>:role/<ROLE_NAME>`. Runs fail until step 3 is done.
-3. **IAM role.** Create a role using [`aws/trust-policy.json`](aws/trust-policy.json) and [`aws/permissions-policy.json`](aws/permissions-policy.json).
-   - Use the role name you picked in step 2.
-   - Scope the `sub` condition to the cron job's service ID. Cron job IDs start with `crn-`, not `srv-`; copy the ID from the dashboard. Render's subject format is `workspace:<WORKSPACE_ID>:environment:<ENVIRONMENT_ID or default>:service:<SERVICE_ID>` ([OIDC docs](https://render.com/docs/oidc)). The policy uses `environment:*` so it works whether or not the job is in an environment.
-   - The pull permissions in the policy aren't used by this job. They're there because the ECR token inherits the caller's permissions, and Render needs those permissions to pull with the token.
-4. **Check the env vars.** If you add or change `AWS_ROLE_ARN` after the first deploy, redeploy so Render injects `AWS_WEB_IDENTITY_TOKEN_FILE`:
+Render signs a short-lived token for the cron job. AWS trades it for temporary credentials, but only if an IAM role trusts Render as an identity provider.
+
+| Side | What you set up |
+|---|---|
+| **Render** | A **Pro** workspace or higher. Render has no OIDC toggle: setting `AWS_ROLE_ARN` on the service is enough. Render then injects `AWS_WEB_IDENTITY_TOKEN_FILE` at deploy time. Don't set that variable yourself: a manual value can conflict with the one Render manages. On a Hobby workspace, Render provides no token and every run fails. |
+| **AWS** | An IAM **OpenID Connect identity provider** for your Render workspace, and an **IAM role** whose trust policy allows that provider to assume it for this cron job only. |
+
+You'll need:
+
+- Your Render workspace ID (`tea-...`). It's at the top of the workspace's **Settings** page.
+- Your AWS account ID and the ECR region.
+- A role name of your choice, for example `render-ecr-token-refresh`.
+- AWS access that can create IAM identity providers and roles.
+
+### Steps
+
+1. **Add the OIDC identity provider in AWS.**
+   - Console: **IAM › Identity providers › Add provider**. Choose **OpenID Connect**, set the provider URL to `https://oidc.render.com/<WORKSPACE_ID>` and the audience to `sts.amazonaws.com`, then click **Add provider**.
+   - CLI:
+     ```bash
+     aws iam create-open-id-connect-provider \
+       --url https://oidc.render.com/<WORKSPACE_ID> \
+       --client-id-list sts.amazonaws.com
+     ```
+   You need one provider per Render workspace in each AWS account. If one already exists, reuse it.
+
+2. **Deploy the Blueprint** (`render.yaml`) with the button above, or from **New › Blueprint** in the dashboard. It asks for the env vars marked `sync: false`:
 
    | Var | Value |
    |---|---|
-   | `AWS_ROLE_ARN` | ARN of the role from step 3 |
+   | `AWS_ROLE_ARN` | `arn:aws:iam::<AWS_ACCOUNT_ID>:role/<ROLE_NAME>`. The role doesn't exist yet, but its ARN is predictable. |
    | `AWS_REGION` | ECR region, e.g. `us-east-1` |
    | `RENDER_API_KEY` | A scoped Render API key for this workspace with **Workspaces: Read & write** (this covers registry credentials) |
    | `RENDER_WORKSPACE_ID` | `tea-...` (owner of the credential) |
-   | `REGISTRY_CREDENTIAL_NAME` | Defaults to `aws-ecr` |
-   | `REGISTRY_CREDENTIAL_ID` | Optional. Patch this ID directly and skip the lookup |
 
-5. **Trigger a run** from the dashboard. Then point your image-backed services at the `aws-ecr` credential. The image URL is `<account>.dkr.ecr.<region>.amazonaws.com/<repo>:<tag>`.
+   Optional vars:
+
+   | Var | Value |
+   |---|---|
+   | `REGISTRY_CREDENTIAL_NAME` | Credential name to find or create. Defaults to `aws-ecr`. |
+   | `REGISTRY_CREDENTIAL_ID` | Patch this credential ID directly and skip the lookup. |
+
+   Because `AWS_ROLE_ARN` is set from the first deploy, Render injects the OIDC token right away. Runs fail until the role exists (step 3). Copy the cron job's ID (`crn-...`) from the dashboard for the next step.
+
+3. **Create the IAM role in AWS.** Fill in the placeholders in both policy files:
+
+   | File | Placeholders |
+   |---|---|
+   | [`aws/trust-policy.json`](aws/trust-policy.json) | `<AWS_ACCOUNT_ID>`, `<WORKSPACE_ID>` (4 places), `<CRON_SERVICE_ID>` |
+   | [`aws/permissions-policy.json`](aws/permissions-policy.json) | `<REGION>`, `<AWS_ACCOUNT_ID>` |
+
+   Then create the role with the name you picked in step 2:
+   - Console: **IAM › Roles › Create role › Custom trust policy**. Paste the trust policy, then add the permissions policy as an inline policy.
+   - CLI:
+     ```bash
+     aws iam create-role --role-name <ROLE_NAME> \
+       --assume-role-policy-document file://aws/trust-policy.json
+     aws iam put-role-policy --role-name <ROLE_NAME> \
+       --policy-name ecr-token-refresh \
+       --policy-document file://aws/permissions-policy.json
+     ```
+
+   About the policies:
+   - The trust policy only lets this cron job assume the role. Render's subject format is `workspace:<WORKSPACE_ID>:environment:<ENVIRONMENT_ID or default>:service:<SERVICE_ID>`. Cron job IDs start with `crn-`, not `srv-` as in Render's examples. The policy uses `environment:*` so it works whether or not the job is in an environment.
+   - The ECR pull permissions aren't used by this job. They're there because an ECR token carries the permissions of the role that requested it, and Render pulls images with that token. To limit which repositories Render can pull, narrow `repository/*`.
+
+4. **Trigger a run** from the cron job's page in the dashboard. The logs should show `got ECR token` and then `created registry credential`.
+
+5. **Use the credential.** Create or update your image-backed services with the image URL `<AWS_ACCOUNT_ID>.dkr.ecr.<REGION>.amazonaws.com/<REPO>:<TAG>` and the `aws-ecr` registry credential.
+
+If you add or change `AWS_ROLE_ARN` later, redeploy the cron job so Render injects the token.
+
+### Official docs
+
+- Render: [OIDC](https://render.com/docs/oidc), [Deploying a prebuilt image and registry credentials](https://render.com/docs/deploying-an-image), [Cron jobs](https://render.com/docs/cronjobs), [Blueprints](https://render.com/docs/infrastructure-as-code), [API keys](https://render.com/docs/api)
+- AWS: [Create an OIDC identity provider](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html), [Create a role for OIDC federation](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_oidc.html), [ECR registry authentication](https://docs.aws.amazon.com/AmazonECR/latest/userguide/registry_auth.html), [`create-open-id-connect-provider` CLI reference](https://docs.aws.amazon.com/cli/latest/reference/iam/create-open-id-connect-provider.html)
 
 ## Notes
 
@@ -65,6 +121,7 @@ Each run logs lines prefixed `[ecr-refresh]`.
 | Error | Cause |
 |---|---|
 | `AWS_WEB_IDENTITY_TOKEN_FILE not set` | OIDC isn't available to the service. The usual cause is a Hobby workspace: upgrade it to Pro or higher. After the upgrade, the next run gets the token without a redeploy. If the workspace is already Pro, check that `AWS_ROLE_ARN` is set, and redeploy. |
+| `No OpenIDConnect provider found in your account for https://oidc.render.com/...` | The provider URL in IAM doesn't match your workspace exactly. Check the `tea-...` ID, and that the provider is in the same AWS account as the role. |
 | `AccessDenied` on `AssumeRoleWithWebIdentity` | The trust policy doesn't match the token. Check the OIDC provider URL, the `aud` value, and that the `sub` condition uses the cron job's `crn-` ID. |
 | `AccessDeniedException` on `GetAuthorizationToken` | The role is missing `ecr:GetAuthorizationToken`. |
 | `401` or `403` from `/registrycredentials` | `RENDER_API_KEY` is wrong, revoked, or scoped to another workspace, or it lacks **Workspaces: Read & write**. |
